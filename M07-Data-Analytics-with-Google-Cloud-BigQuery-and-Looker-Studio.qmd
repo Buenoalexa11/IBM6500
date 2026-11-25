@@ -1,0 +1,98 @@
+---
+title: "M07-Data Analytics with Google Cloud BigQuery and Looker Studio"
+author: "Alexa Bueno"
+format:
+  html:
+    embed-resources: true
+    toc: true
+---
+
+## Overview
+
+For this assignment I completed the LinkedIn Learning course *Data Analytics with Google Cloud BigQuery and Looker Studio*. The whole course is built around one project: showing how global temperatures have changed using NOAA's public weather data (the `noaa_gsod` dataset) that already lives in BigQuery. I wrote the SQL in BigQuery, then connected the results to Looker Studio to make the charts. The course is split into three chapters, and I followed along in my own BigQuery project and Looker Studio account while the instructor went through each one.
+
+## Chapter 1: Aggregation and Line Charts
+
+The first chapter was about getting comfortable with BigQuery. The data is organized as project, then dataset, then table, and you query it with regular SQL. The first thing we did was aggregation. Instead of looking at every single weather reading, `AVG()` plus `GROUP BY` gives one number per year. One thing I liked is the wildcard table (`gsod*`), which lets a single query pull from every yearly table at once instead of running one query per year.
+
+```sql
+SELECT
+  AVG(temp) AS mean_temp,
+  year
+FROM `bigquery-public-data.noaa_gsod.gsod*`
+GROUP BY year
+ORDER BY year
+```
+
+After that we connected the query to Looker Studio and built a line chart with year on the x-axis and mean temperature as the metric. This is where it clicked for me why you do the heavy work in BigQuery first. By the time the data reaches Looker Studio it is already summarized, so the chart is easy to build. The chapter challenge was to make the global temperature chart on my own, and then the solution video showed the same approach.
+
+## Chapter 2: Dimensions, Joins, and String Functions
+
+The problem in this chapter is that the weather table doesn't tell you what country a reading came from. To fix that, we joined it to the `stations` table by matching the station ID (`stn` in the readings to `usaf` in the stations table). Once country is in the data, it can be used as a **dimension** in Looker Studio, which splits one line into several so you can compare countries on the same chart. We also made column charts, which work better than lines when you are comparing groups.
+
+We also used string functions in BigQuery. I used `SUBSTR()` and `||` to turn a year like 1975 into a decade label like "1970s", so the data could be grouped and compared by decade.
+
+```sql
+SELECT
+  AVG(temp) AS mean_temp,
+  year,
+  SUBSTR(year,1,3) || "0s" AS decade,
+  country
+FROM `bigquery-public-data.noaa_gsod.gsod19*` AS gsod
+JOIN `bigquery-public-data.noaa_gsod.stations` AS stations
+  ON gsod.stn = stations.usaf
+WHERE country IN ("US","UK","IN")
+GROUP BY year, country
+ORDER BY year, country
+```
+
+Another useful skill was updating an existing data source in Looker Studio. When I changed the SQL, I didn't have to rebuild the report, I could just update the source and the new fields showed up. The challenge for this chapter was comparing temperature trends for a few selected countries.
+
+## Chapter 3: Geo Charts and Complex SQL
+
+In the last chapter we made a geo chart, which colors a map by country based on average temperature (we used 2022). Looker Studio needs a country code it recognizes for this to work, so we joined in an ISO country codes table to get the two-letter codes. Having to find and add a table just so the map would work was a good reminder that the chart you want sometimes decides what data you need.
+
+The part that was hardest for me was the complex query at the end. It uses a `WITH` clause to break the problem into steps. The first step gets the average temperature per country per year. The second step calculates a baseline average for each country using the years from 1973 on, and then subtracts it, so each year shows how much warmer or colder it was compared to normal (`temp_delta`). It looked intimidating at first, but reading it one step at a time made it a lot easier to follow.
+
+```sql
+WITH temperature_data AS (
+  SELECT
+    country AS country_code,
+    CAST(year AS INT) AS year_int,
+    AVG(temp) AS mean_temp
+  FROM `bigquery-public-data.noaa_gsod.gsod*` AS gsod
+  JOIN `bigquery-public-data.noaa_gsod.stations` AS stations
+    ON stations.usaf = gsod.stn
+  WHERE country IS NOT NULL
+  GROUP BY year, country
+)
+SELECT
+  country_code,
+  DATETIME(year_int,1,1,0,0,0) AS year_datetime,
+  year_int,
+  mean_temp,
+  baseline_temp,
+  mean_temp - baseline_temp AS temp_delta
+FROM temperature_data
+JOIN (
+  SELECT AVG(mean_temp) AS baseline_temp, country_code
+  FROM temperature_data
+  WHERE year_int >= 1973
+  GROUP BY country_code
+) USING (country_code)
+ORDER BY year_int, country_code
+```
+
+## What I Took Away
+
+The biggest thing I learned is how BigQuery and Looker Studio split the work. BigQuery is where you clean, join, and summarize the data, and Looker Studio is where you present it. If the SQL is right, the chart is the easy part. I also got a better sense of picking the right chart for the question: line charts for change over time, column charts for comparing groups, and geo charts for location. Since I work with e-commerce and sales data, I can see this being useful for things like tracking sales by month or comparing performance across platforms and regions.
+
+## Certificate of Completion
+
+![My LinkedIn Learning certificate for Data Analytics with Google Cloud BigQuery and Looker Studio](images/M07-Certificate.png)
+
+## Appendix
+
+- Repo: [github.com/Buenoalexa11/IBM6500](https://github.com/Buenoalexa11/IBM6500)
+- .qmd file on GitHub: [M07-Data-Analytics-with-Google-Cloud-BigQuery-and-Looker-Studio.qmd](https://github.com/Buenoalexa11/IBM6500/blob/main/M07-Data-Analytics-with-Google-Cloud-BigQuery-and-Looker-Studio.qmd)
+- Rendered page: [buenoalexa11.github.io/IBM6500/M07-Data-Analytics-with-Google-Cloud-BigQuery-and-Looker-Studio.html](https://buenoalexa11.github.io/IBM6500/M07-Data-Analytics-with-Google-Cloud-BigQuery-and-Looker-Studio.html)
