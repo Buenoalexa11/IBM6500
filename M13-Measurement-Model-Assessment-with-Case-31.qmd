@@ -1,0 +1,654 @@
+---
+title: "M13-Measurement-Model-Assessment-with-Case-31"
+subtitle: "Case 31: Measurement Model Assessment"
+author: "Alexa Bueno"
+date: today
+format:
+  html:
+    toc: true
+    toc-title: "Contents"
+    toc-depth: 3
+    number-sections: true
+    smooth-scroll: true
+    embed-resources: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Purpose and Case Context
+
+Case 31 is a member survey for the Employees Federal Credit Union. The board wants to know how members see the credit union's employees and how well they think the credit union is run. Before I can use those two ideas in any hypothesis test, I need to know whether the survey items actually measure them. That is what this report does.
+
+I use confirmatory factor analysis (CFA) in R with lavaan to test a two-factor measurement model:
+
+- Attitudes toward employee proficiencies, measured by Q3 to Q6.
+- Attitude toward operational effectiveness, measured by Q9r, Q10r, Q11, Q12, and Q31 to Q34.
+
+This is a measurement question only. I am checking whether the items behave like indicators of their constructs. I am not testing any of the Case 31 hypotheses (R1 to R6, H1, H2) here.
+
+# Learning Notes: CFA and Measurement Models
+
+## What a measurement model is
+
+A latent construct is something I can't observe directly, like "how members feel about the employees." I can only see answers to survey items. A measurement model says which items are supposed to reflect which construct. CFA then checks whether the correlations among the items look the way they should if that model were true.
+
+An ecommerce example helps me. If a brand runs a post-purchase survey with "the checkout was easy," "the site was fast," and "I found what I needed," it is assuming those three answers all come from one underlying thing, like site experience. If one item barely relates to the others, averaging all three into a "site experience score" would blend in noise and could lead to the wrong decision, like redesigning checkout when the real issue is search.
+
+## EFA vs. CFA
+
+In my earlier Case 31 work I used exploratory factor analysis (principal components) and Cronbach's alpha. EFA lets the data suggest the structure. CFA is stricter: I state the structure up front (which items load on which factor, and that each item loads on only one factor), and the model is tested against the data.
+
+## Key pieces of a CFA
+
+| Piece | What it tells me | Rule of thumb used here |
+|---|---|---|
+| Standardized loading | How strongly an item reflects its factor | .70+ strong, .50 minimum (Hair et al., 2019; Byrne, 2016) |
+| Chi-square test | Whether the model reproduces the data exactly | Non-significant is ideal, but it is sensitive to sample size |
+| CFI / TLI | Fit compared to a "nothing is related" baseline | .95+ good, .90+ acceptable |
+| RMSEA (90% CI) | Misfit per degree of freedom | .06 or lower good, up to .08 acceptable, over .10 poor |
+| SRMR | Average leftover correlation | .08 or lower |
+| Composite reliability (CR) | Internal consistency based on loadings | .70+ |
+| Average variance extracted (AVE) | How much item variance the factor explains on average | .50+ |
+| Fornell-Larcker / HTMT | Whether two factors are empirically different | sqrt(AVE) > factor correlation; HTMT below .85 to .90 |
+
+Cutoffs are guides, not pass/fail rules (Hu & Bentler, 1999). I try to read them together.
+
+# Case 31 Constructs and Indicators
+
+## Required packages and data import
+
+```{r}
+#| label: setup
+
+# install.packages(c("haven", "lavaan", "psych", "dplyr", "tidyr", "ggplot2", "knitr"))  # run once if needed
+library(haven)    # read the SPSS .sav file
+library(lavaan)   # CFA
+library(psych)    # descriptives and Cronbach's alpha
+library(dplyr)    # data wrangling
+library(tidyr)    # reshaping for plots
+library(ggplot2)  # distributions
+library(knitr)    # tables
+```
+
+```{r}
+#| label: load-data
+
+# the .sav file needs to be in the same folder as this .qmd
+case31_raw <- read_sav("Case 31 Data_efcu_4.sav")
+
+# the variable names are lowercase in the file, so I make them uppercase to match the case materials
+names(case31_raw) <- toupper(names(case31_raw))
+
+# number of respondents and variables
+dim(case31_raw)
+
+# variable names
+names(case31_raw)
+```
+
+The file has `r nrow(case31_raw)` respondents and `r ncol(case31_raw)` variables. It already includes some recoded variables from earlier class work, like `Q9_R`, `Q10_R`, `Q7_R`, and `Q37_R`, plus the precomputed `ATT_EMPLOYEE` average.
+
+## Variable labels and data types
+
+```{r}
+#| label: var-info
+
+cfa_raw_vars <- c("Q3", "Q4", "Q5", "Q6", "Q9", "Q9_R", "Q10", "Q10_R",
+                  "Q11", "Q12", "Q31", "Q32", "Q33", "Q34")
+
+var_info <- tibble(
+  variable = cfa_raw_vars,
+  label    = sapply(cfa_raw_vars, \(v) attr(case31_raw[[v]], "label")),
+  type     = sapply(cfa_raw_vars, \(v) class(case31_raw[[v]])[1])
+)
+
+kable(var_info, caption = "CFA-related variables in the data file")
+```
+
+The items come in as `haven_labelled` numbers, so the codes are numeric and the value labels are stored as metadata. I check the value labels in the next sections before I use any item.
+
+## The two multi-item constructs
+
+| Construct (analysis table) | Items | What they ask | Response format |
+|---|---|---|---|
+| Attitudes towards employee proficiencies | Q3, Q4, Q5, Q6 | Employees are courteous, helpful, professional, available | 5-point agree/disagree |
+| Attitude toward operational effectiveness | Q9r | How often statements arrive | 5-point frequency (only 2 values used) |
+| | Q10r | Statement accuracy | 4-point excellent to poor |
+| | Q11 | Statements easy to understand? | Yes/no |
+| | Q12 | Accounts kept confidential? | Yes/no (plus "no answer") |
+| | Q31 to Q34 | Confidentiality, prompt loan processing, services meet needs, easy loan applications | 5-point agree/disagree |
+
+The employee items are a tidy set: same format, same topic. The operational effectiveness items mix four response formats and several topics (statements, privacy, loans, overall fit). That is worth keeping in mind before looking at any output.
+
+## Why the single-item constructs are left out
+
+Most other Case 31 constructs are measured with one question, like loan rate opinion (Q8r), overall rating (Q37r), member residence (Q38), or the awareness items. A latent factor needs several indicators so the model can separate what the items share from each item's own error. With one item, the construct and the item are the same thing and there is no measurement error to estimate. These variables are treated as observed variables in later analyses, not as factors here.
+
+# Data Preparation and Reverse Coding
+
+## Missing values
+
+```{r}
+#| label: missing-raw
+
+case31_raw |>
+  select(Q3:Q6, Q9, Q9_R, Q10, Q10_R, Q11, Q12, Q31:Q34) |>
+  summarise(across(everything(), \(x) sum(is.na(x)))) |>
+  pivot_longer(everything(), names_to = "item", values_to = "n_missing") |>
+  kable(caption = "Missing values before recoding")
+
+# Q12 has a "no answer" code (3) that is not a real yes or no
+table(as.numeric(case31_raw$Q12), useNA = "ifany")
+```
+
+None of the items has a system-missing value. Q12 is the exception in practice: `r sum(as.numeric(case31_raw$Q12) == 3)` members chose code 3, which means "no answer." That is a non-response, not an opinion, so I set it to missing below.
+
+## Reverse coding Q9
+
+The questionnaire asks how often members receive a financial statement. The original codes run 1 = Too Often, 2 = Very Often, 3 = About Right, 4 = Not Often Enough, 5 = Never.
+
+```{r}
+#| label: q9-original
+
+attr(case31_raw$Q9, "labels")
+table(as.numeric(case31_raw$Q9))
+```
+
+The analysis table lists the item as Q9r, and the file already contains `Q9_R` ("Q9r-Statements received - Frequency"). So I verify it instead of reversing Q9 a second time.
+
+```{r}
+#| label: q9-verify
+
+# cross-tab of the original against the existing reversed version
+table(Q9 = as.numeric(case31_raw$Q9), Q9_R = as.numeric(case31_raw$Q9_R))
+
+# does Q9_R follow the reversal formula (min + max - original = 1 + 5 - Q9)?
+all(as.numeric(case31_raw$Q9_R) == 6 - as.numeric(case31_raw$Q9))
+```
+
+`Q9_R` is exactly `6 - Q9`, so it is already reversed: "About Right" (3) stays 3 and "Not Often Enough" (4) becomes 2. I use it as is and call it `Q9r` in the model.
+
+::: {.callout-note}
+## A caveat about Q9r
+In my data preparation assignment I noted that Q9's best answer sits in the middle of the scale, so reversing it does not create a clean "higher = better" item across the full range. In this sample, though, members only answered 3 (About Right, n = `r sum(case31_raw$Q9 == 3)`) or 4 (Not Often Enough, n = `r sum(case31_raw$Q9 == 4)`). Within those two values, a higher Q9r does mean a more favorable answer, so the direction works for this data. It is effectively a two-category item, which limits how much it can correlate with anything.
+:::
+
+## Reverse coding Q10
+
+The assignment's model lists "Q10," but the original Q10 runs 1 = Excellent to 4 = Poor, so a higher raw number means a worse rating. The analysis table lists it as Q10r, and the file has `Q10_R`. I use the reversed version so it points the same way as the other items.
+
+```{r}
+#| label: q10-verify
+
+attr(case31_raw$Q10, "labels")
+table(Q10 = as.numeric(case31_raw$Q10), Q10_R = as.numeric(case31_raw$Q10_R))
+all(as.numeric(case31_raw$Q10_R) == 5 - as.numeric(case31_raw$Q10))
+```
+
+`Q10_R` equals `5 - Q10`, so 4 now means Excellent and 1 means Poor.
+
+## Recoding Q11 and Q12
+
+Q11 and Q12 are yes/no items coded 1 = Yes and 2 = No. A "yes" is the favorable answer for both (statements are easy to understand; accounts are kept confidential), so the raw codes run in the wrong direction. The analysis table calls the second one Q12rc (recoded and cleaned). I recode both to 1 = Yes and 0 = No, and set Q12's "no answer" (3) to missing.
+
+```{r}
+#| label: recode
+
+case31 <- case31_raw |>
+  mutate(across(everything(), \(x) as.numeric(zap_labels(x)))) |>
+  mutate(
+    Q9r   = Q9_R,                                   # already reversed in the file (verified above)
+    Q10r  = Q10_R,                                  # already reversed in the file (verified above)
+    Q11r  = if_else(Q11 == 1, 1, 0),                # 1 = yes (easy to understand), 0 = no
+    Q12rc = case_when(Q12 == 1 ~ 1,                 # 1 = yes (kept confidential)
+                      Q12 == 2 ~ 0,                 # 0 = no
+                      TRUE     ~ NA_real_)          # 3 = no answer -> missing
+  )
+
+# verification
+table(Q11 = case31$Q11, Q11r = case31$Q11r)
+table(Q12 = case31$Q12, Q12rc = case31$Q12rc, useNA = "ifany")
+```
+
+Final item names used in the CFA:
+
+| Original | Used in CFA | Coding in the model |
+|---|---|---|
+| Q9 | `Q9r` | 2 = Not often enough, 3 = About right |
+| Q10 | `Q10r` | 1 = Poor to 4 = Excellent |
+| Q11 | `Q11r` | 0 = No, 1 = Yes |
+| Q12 | `Q12rc` | 0 = No, 1 = Yes, "no answer" = missing |
+| Q3 to Q6, Q31 to Q34 | unchanged | 1 = Strongly disagree to 5 = Strongly agree |
+
+## Descriptive statistics and distributions
+
+```{r}
+#| label: descriptives
+
+ep_items <- c("Q3", "Q4", "Q5", "Q6")
+oe_items <- c("Q9r", "Q10r", "Q11r", "Q12rc", "Q31", "Q32", "Q33", "Q34")
+cfa_items <- c(ep_items, oe_items)
+
+desc <- psych::describe(case31[cfa_items])
+desc |>
+  as.data.frame() |>
+  select(n, mean, sd, min, max, skew, kurtosis) |>
+  round(2) |>
+  kable(caption = "Descriptive statistics for the CFA indicators")
+```
+
+```{r}
+#| label: distributions
+#| fig-width: 10
+#| fig-height: 7
+
+case31 |>
+  select(all_of(cfa_items)) |>
+  pivot_longer(everything(), names_to = "item", values_to = "value") |>
+  filter(!is.na(value)) |>
+  mutate(item = factor(item, levels = cfa_items)) |>
+  ggplot(aes(x = factor(value))) +
+  geom_bar(fill = "#4C72B0") +
+  facet_wrap(~ item, scales = "free", ncol = 4) +
+  labs(x = "Response code", y = "Count",
+       title = "Response distributions for the 12 CFA indicators") +
+  theme_minimal()
+```
+
+A few things stand out:
+
+- The employee items lean positive (means around `r round(min(desc[ep_items, "mean"]), 1)` to `r round(max(desc[ep_items, "mean"]), 1)` on a 5-point scale) but still use three or four response options.
+- `Q11r` has almost no variation. Only `r sum(case31$Q11r == 0)` of `r nrow(case31)` members said "no," which is why its skew (`r round(desc["Q11r", "skew"], 1)`) and kurtosis (`r round(desc["Q11r", "kurtosis"], 1)`) are extreme. An item that nearly everyone answers the same way cannot correlate strongly with anything.
+- `Q9r` only takes two values, and `Q12rc` is binary with `r sum(is.na(case31$Q12rc))` missing.
+
+## Item correlations
+
+```{r}
+#| label: correlations
+
+round(cor(case31[cfa_items], use = "pairwise.complete.obs"), 2) |>
+  kable(caption = "Pairwise correlations among the CFA indicators")
+```
+
+The employee items correlate strongly with each other (`r round(min(cor(case31[ep_items])[lower.tri(diag(4))]), 2)` to `r round(max(cor(case31[ep_items])[lower.tri(diag(4))]), 2)`). The operational effectiveness items mostly correlate weakly with each other, and a few correlations are near zero or negative (for example, `Q12rc` with `Q31`, `Q32`, and `Q33`). That is an early sign that the second factor may not hold together.
+
+## How lavaan handles the missing data
+
+Only `Q12rc` has missing values. If I used lavaan's default (listwise deletion), every member with a missing Q12rc would be dropped, and the model would run on `r sum(complete.cases(case31[cfa_items]))` members instead of `r nrow(case31)`. I use full information maximum likelihood (`missing = "fiml"`) instead. FIML uses every answer each member gave, so the 22 members who skipped Q12 still contribute their other 11 items. This assumes the missing answers are missing at random, which seems reasonable here because "no answer" on a confidentiality question is a choice not to respond, and nothing in the other items suggests a pattern.
+
+# Hypothesized Measurement Model
+
+```{r}
+#| label: model-spec
+
+measurement_model <- '
+  Employee_Proficiencies    =~ Q3 + Q4 + Q5 + Q6
+  Operational_Effectiveness =~ Q9r + Q10r + Q11r + Q12rc + Q31 + Q32 + Q33 + Q34
+'
+```
+
+The model is the one given in the assignment, with the recoded item names (`Q10r`, `Q11r`, `Q12rc`) explained above.
+
+Which items measure each construct: Q3 to Q6 reflect Employee_Proficiencies. Q9r, Q10r, Q11r, Q12rc, and Q31 to Q34 reflect Operational_Effectiveness. Each item loads on only one factor, and the item errors are uncorrelated.
+
+Why the factors should be distinct but related: Employees are part of how the credit union operates, so members who like the staff will probably also rate the operation higher. That makes a positive correlation likely. But the constructs are about different things. One is about people (courtesy, helpfulness), and the other is about systems and outcomes (statements, confidentiality, loan processing, meeting needs). A member can like the teller and still be frustrated with slow loan approvals, so I expect them to be related without being the same factor.
+
+How the model is identified:
+
+- 12 indicators give 12 × 13 / 2 = 78 unique variances and covariances.
+- I use `std.lv = TRUE`, which fixes each factor's variance to 1 so the factor has a scale. All 12 loadings are then free.
+- Free parameters: 12 loadings + 12 residual variances + 1 factor correlation = 25. With FIML, lavaan also estimates the 12 item means, but it also gains 12 observed means, so the df stays the same.
+- df = 78 − 25 = 53. The model is over-identified, so its fit can be tested. Each factor also has at least three indicators, which meets the usual identification rule for a correlated-factor model.
+
+# R/lavaan Analysis
+
+```{r}
+#| label: fit-model
+
+fit_hyp <- cfa(measurement_model,
+               data      = case31,
+               std.lv    = TRUE,     # factor variances fixed to 1
+               estimator = "ML",     # maximum likelihood
+               missing   = "fiml")   # use all available data
+
+summary(fit_hyp, fit.measures = TRUE, standardized = TRUE)
+```
+
+::: {.callout-note collapse="true"}
+## Why ML with FIML and not a categorical estimator?
+Treating 5-point agreement items as continuous is standard in the class examples. Three indicators here (Q9r, Q11r, Q12rc) are essentially binary, which ML handles poorly. A categorical estimator (WLSMV with `ordered =`) would be more appropriate for them, but WLSMV does not combine with FIML, and the binary items are also part of the measurement problem I discuss below. I kept ML with FIML so the hypothesized model matches the assignment template, and I flag the estimator as a limitation.
+:::
+
+# CFA Results
+
+## Model identification
+
+```{r}
+#| label: identification
+
+c(observations     = lavInspect(fit_hyp, "nobs"),
+  free_parameters  = fitMeasures(fit_hyp, "npar"),
+  degrees_freedom  = fitMeasures(fit_hyp, "df"),
+  converged        = lavInspect(fit_hyp, "converged"))
+```
+
+The model converged, used all `r lavInspect(fit_hyp, "nobs")` members, and has `r fitMeasures(fit_hyp, "df")` degrees of freedom, which matches my count above. (The `r fitMeasures(fit_hyp, "npar")` free parameters include the 12 item means that FIML estimates.) No negative variances or loadings above 1 appeared.
+
+## Model fit
+
+```{r}
+#| label: fit-table
+
+fit_idx <- c("chisq", "df", "pvalue", "cfi", "tli",
+             "rmsea", "rmsea.ci.lower", "rmsea.ci.upper", "srmr")
+
+fm_hyp <- fitMeasures(fit_hyp, fit_idx)
+
+fit_table <- tibble(
+  Index = c("Chi-square", "df", "p-value", "CFI", "TLI",
+            "RMSEA", "RMSEA 90% CI lower", "RMSEA 90% CI upper", "SRMR"),
+  Value = round(as.numeric(fm_hyp), 3),
+  Guideline = c("", "", "> .05 ideal", ">= .95 good, >= .90 acceptable",
+                ">= .95 good, >= .90 acceptable", "<= .06 good, <= .08 acceptable",
+                "", "upper bound below .10 preferred", "<= .08")
+)
+
+kable(fit_table, caption = "Fit of the hypothesized two-factor model")
+```
+
+The hypothesized model does not fit well. The chi-square is significant (χ²(`r fm_hyp["df"]`) = `r round(fm_hyp["chisq"], 2)`, p < .001). CFI (`r round(fm_hyp["cfi"], 3)`) and TLI (`r round(fm_hyp["tli"], 3)`) are both under the .90 acceptable level. RMSEA is `r round(fm_hyp["rmsea"], 3)`, and even the lower end of its confidence interval (`r round(fm_hyp["rmsea.ci.lower"], 3)`) is above .08. SRMR (`r round(fm_hyp["srmr"], 3)`) is just over .08. With 128 members the chi-square alone would not worry me much, but every index points the same way, so the misfit is real.
+
+## Standardized loadings
+
+```{r}
+#| label: loadings
+
+loading_band <- function(x) {
+  x <- abs(x)
+  case_when(x >= .70 ~ "Strong",
+            x >= .60 ~ "Moderate to strong",
+            x >= .50 ~ "Moderate",
+            x >= .40 ~ "Weak",
+            TRUE     ~ "Very weak")
+}
+
+std_hyp <- standardizedSolution(fit_hyp)
+
+loadings_hyp <- std_hyp |>
+  filter(op == "=~") |>
+  transmute(Factor  = lhs,
+            Item    = rhs,
+            Std_loading = round(est.std, 3),
+            SE      = round(se, 3),
+            z       = round(z, 2),
+            p       = round(pvalue, 3),
+            R2      = round(est.std^2, 3),
+            Interpretation = loading_band(est.std))
+
+kable(loadings_hyp, caption = "Standardized factor loadings (Std.all), hypothesized model")
+```
+
+```{r}
+#| label: factor-cor
+
+r_hyp <- std_hyp |> filter(op == "~~", lhs != rhs)
+r_hyp |>
+  transmute(Factor_1 = lhs, Factor_2 = rhs,
+            Correlation = round(est.std, 3), SE = round(se, 3),
+            p = round(pvalue, 3),
+            CI_lower = round(ci.lower, 3), CI_upper = round(ci.upper, 3)) |>
+  kable(caption = "Latent factor correlation")
+
+ep_load <- loadings_hyp |> filter(Factor == "Employee_Proficiencies")
+oe_load <- loadings_hyp |> filter(Factor == "Operational_Effectiveness")
+```
+
+Employee proficiencies: all four loadings are strong (`r min(ep_load$Std_loading)` to `r max(ep_load$Std_loading)`) and significant. Q4 ("employees are helpful") is the best indicator. The factor explains between `r round(100 * min(ep_load$R2))`% and `r round(100 * max(ep_load$R2))`% of each item's variance.
+
+Operational effectiveness: only `r sum(oe_load$Std_loading >= .50)` of 8 loadings reaches the .50 minimum (Q32, `r oe_load$Std_loading[oe_load$Item == "Q32"]`, "CU is prompt in processing loan applications"). Q33 is weak, and the other six are in the very weak range. `Q12rc` even has a small negative loading (`r oe_load$Std_loading[oe_load$Item == "Q12rc"]`) and is the only one that is not significant (p = `r oe_load$p[oe_load$Item == "Q12rc"]`). The other seven are significant, but significance only tells me a loading is not zero. With 128 members, a loading of .22 can be significant and still be a poor indicator. In plain terms, the factor explains less than `r ceiling(100 * max(oe_load$R2[oe_load$Item != "Q32"]))`% of the variance in seven of its eight items.
+
+The factor correlation is `r round(r_hyp$est.std, 3)` (p < .001). Members who rate the employees highly also tend to rate the operation higher, which fits what I expected.
+
+# Reliability and Convergent Validity
+
+The class approach to reliability is Cronbach's alpha, which I report alongside composite reliability (CR) and average variance extracted (AVE) from the CFA loadings.
+
+- CR = (Σλ)² / [(Σλ)² + Σ(1 − λ²)]
+- AVE = Σλ² / k
+
+```{r}
+#| label: rel-functions
+
+cr_ave <- function(loadings) {
+  lam <- loadings
+  c(CR  = sum(lam)^2 / (sum(lam)^2 + sum(1 - lam^2)),
+    AVE = mean(lam^2))
+}
+
+alpha_ep <- psych::alpha(case31[ep_items])
+alpha_oe <- psych::alpha(case31[oe_items], check.keys = FALSE, warnings = FALSE)
+
+rel_table <- tibble(
+  Construct = c("Employee_Proficiencies", "Operational_Effectiveness"),
+  Items     = c(length(ep_items), length(oe_items)),
+  Cronbach_alpha = c(alpha_ep$total$raw_alpha, alpha_oe$total$raw_alpha),
+  CR  = c(cr_ave(ep_load$Std_loading)["CR"],  cr_ave(oe_load$Std_loading)["CR"]),
+  AVE = c(cr_ave(ep_load$Std_loading)["AVE"], cr_ave(oe_load$Std_loading)["AVE"])
+) |>
+  mutate(across(Cronbach_alpha:AVE, \(x) round(x, 3)))
+
+kable(rel_table, caption = "Internal consistency and convergent validity (guidelines: alpha and CR >= .70, AVE >= .50)")
+```
+
+```{r}
+#| label: alpha-drop
+
+alpha_oe$alpha.drop |>
+  select(raw_alpha, std.alpha) |>
+  round(3) |>
+  kable(caption = "Operational effectiveness: alpha if each item is dropped")
+```
+
+Employee proficiencies: alpha is `r rel_table$Cronbach_alpha[1]`, CR is `r rel_table$CR[1]`, and AVE is `r rel_table$AVE[1]`. The four items share most of their variance, every loading is strong, and they are all about the same thing (how staff treat members). That combination is what I would want to see before calling the scale reliable and the items convergent. It also matches what I found earlier with principal components and alpha.
+
+Operational effectiveness: alpha is `r rel_table$Cronbach_alpha[2]`, CR is `r rel_table$CR[2]`, and AVE is `r rel_table$AVE[2]`. All three are far below the guidelines. On average the factor explains only about `r round(100 * rel_table$AVE[2])`% of the variance in its items, so most of what each item measures is something other than the shared factor. Dropping Q12rc would raise alpha the most (to `r round(alpha_oe$alpha.drop["Q12rc", "raw_alpha"], 3)`), but no single deletion brings it close to .70. The items do not converge on one construct.
+
+# Discriminant Validity
+
+## Fornell-Larcker criterion
+
+If two factors are distinct, each factor should share more variance with its own items than with the other factor. So the square root of each AVE should be larger than the factor correlation.
+
+```{r}
+#| label: fornell-larcker
+
+phi <- r_hyp$est.std
+
+fl_table <- tibble(
+  Construct = rel_table$Construct,
+  sqrt_AVE  = round(sqrt(rel_table$AVE), 3),
+  Factor_correlation = round(phi, 3),
+  Meets_criterion = sqrt(rel_table$AVE) > abs(phi)
+)
+kable(fl_table, caption = "Fornell-Larcker comparison")
+```
+
+## Heterotrait-monotrait ratio (HTMT)
+
+HTMT compares the average correlation between items of different constructs with the average correlation among items of the same construct. Values below .85 (strict) or .90 (liberal) support discriminant validity (Henseler et al., 2015).
+
+```{r}
+#| label: htmt
+
+R <- abs(cor(case31[cfa_items], use = "pairwise.complete.obs"))
+
+mean_within <- function(items) {
+  m <- R[items, items]
+  mean(m[lower.tri(m)])
+}
+hetero <- mean(R[ep_items, oe_items])
+htmt <- hetero / sqrt(mean_within(ep_items) * mean_within(oe_items))
+
+c(mean_between = round(hetero, 3),
+  mean_within_EP = round(mean_within(ep_items), 3),
+  mean_within_OE = round(mean_within(oe_items), 3),
+  HTMT = round(htmt, 3))
+```
+
+I computed HTMT by hand from absolute item correlations so the steps are visible. The result is `r round(htmt, 2)`.
+
+## What the discriminant evidence says
+
+The factor correlation (`r round(phi, 2)`) is clearly below 1, and its confidence interval (`r round(r_hyp$ci.lower, 2)` to `r round(r_hyp$ci.upper, 2)`) does not include 1, so the two factors are not statistically identical. Employee proficiencies passes the Fornell-Larcker check easily.
+
+The two checks disagree for operational effectiveness, and the disagreement is informative. HTMT is `r round(htmt, 2)`, below the .85 cutoff, so by that measure the two constructs are distinct. But operational effectiveness fails Fornell-Larcker: its sqrt(AVE) (`r fl_table$sqrt_AVE[2]`) is smaller than its correlation with the employee factor (`r round(phi, 2)`).
+
+The reason is that the operational effectiveness items barely correlate with each other (average `r round(mean_within(oe_items), 2)`), and they correlate with the employee items at about the same low level (average `r round(hetero, 2)`). HTMT comes out low mostly because the cross-construct correlations are low, not because the second construct is clearly defined. Fornell-Larcker exposes the real issue: the factor shares less variance with its own items than with another factor. Several items, especially Q32 and Q33, correlate more with the employee items than with Q9r, Q11r, or Q12rc. So the problem is not that the two factors are too similar. It is that the second factor is not a coherent factor in the first place, which makes the discriminant validity evidence for it weak no matter which test I use.
+
+## Diagnosing the problem
+
+```{r}
+#| label: modindices
+
+modindices(fit_hyp, sort = TRUE, maximum.number = 10) |>
+  select(lhs, op, rhs, mi, sepc.all) |>
+  mutate(across(c(mi, sepc.all), \(x) round(x, 3))) |>
+  kable(caption = "Ten largest modification indices (diagnostic only)")
+```
+
+I used modification indices as a diagnostic, not as a to-do list. What they point to lines up with the content of the items:
+
+- Q32 with Q34 (both about the loan application process: speed and ease). These two share content that the rest of the factor does not.
+- Q10r with Q11r, and Q9r with Q11r (all three are about the account statement: frequency, accuracy, and clarity).
+- Q3 with Q4 (courteous and helpful). These are close in meaning, but the employee factor already fits its items well, so I did not act on this one.
+- Operational effectiveness to Q6 ("employees are available"). Availability may partly reflect how the credit union is staffed and run, not only the employees themselves.
+
+Taken together, the operational effectiveness items look like at least two clusters, statement service (Q9r, Q10r, Q11r) and loan and service operations (Q31 to Q34), plus Q12rc, which does not fit anywhere. The response formats line up with those clusters too. The statement items use frequency, rating, and yes/no formats, while Q31 to Q34 share the 5-point agree/disagree format. Some of what holds a cluster together may be shared method (same format) and not only shared content.
+
+## Alternative models
+
+I tested two alternative models. Each has a reason based on item content, not just on the modification index size.
+
+- Alternative A adds one correlated error between Q32 and Q34. Both are about the loan application process, so they likely share something specific to loans that "operational effectiveness" in general does not capture. This model is nested in the hypothesized model, so I can compare them with a chi-square difference test.
+- Alternative B splits the operational effectiveness items by content and format into two factors: Statement_Service (Q9r, Q10r, Q11r) and Operations (Q31 to Q34). It drops Q12rc. Q12rc loaded near zero and in the wrong direction, 17% of members did not answer it, and its content (confidentiality) is already covered by Q31 in agree/disagree form. Because Alternative B uses 11 items instead of 12, it is not nested and the chi-square values cannot be compared directly. I compare the fit indices descriptively.
+
+```{r}
+#| label: alt-models
+
+model_A <- '
+  Employee_Proficiencies    =~ Q3 + Q4 + Q5 + Q6
+  Operational_Effectiveness =~ Q9r + Q10r + Q11r + Q12rc + Q31 + Q32 + Q33 + Q34
+  Q32 ~~ Q34      # shared loan-application content
+'
+
+model_B <- '
+  Employee_Proficiencies =~ Q3 + Q4 + Q5 + Q6
+  Statement_Service      =~ Q9r + Q10r + Q11r
+  Operations             =~ Q31 + Q32 + Q33 + Q34
+'
+
+fit_A <- cfa(model_A, data = case31, std.lv = TRUE, estimator = "ML", missing = "fiml")
+fit_B <- cfa(model_B, data = case31, std.lv = TRUE, estimator = "ML", missing = "fiml")
+
+fit_row <- function(fit, name) {
+  f <- fitMeasures(fit, c("chisq", "df", "cfi", "tli", "rmsea",
+                          "rmsea.ci.lower", "rmsea.ci.upper", "srmr"))
+  tibble(Model = name, Items = length(lavNames(fit, "ov")),
+         !!!as.list(round(f, 3)))
+}
+
+bind_rows(
+  fit_row(fit_hyp, "Hypothesized: 2 factors"),
+  fit_row(fit_A,   "Alt A: + Q32 ~~ Q34"),
+  fit_row(fit_B,   "Alt B: 3 factors, no Q12rc")
+) |>
+  kable(caption = "Fit comparison of the hypothesized and alternative models")
+```
+
+```{r}
+#| label: chisq-diff
+
+# nested comparison: hypothesized vs. Alternative A
+lavTestLRT(fit_hyp, fit_A)
+```
+
+```{r}
+#| label: alt-b-loadings
+
+std_B <- standardizedSolution(fit_B)
+
+std_B |>
+  filter(op == "=~") |>
+  transmute(Factor = lhs, Item = rhs, Std_loading = round(est.std, 3),
+            p = round(pvalue, 3), Interpretation = loading_band(est.std)) |>
+  kable(caption = "Standardized loadings, Alternative B")
+
+std_B |>
+  filter(op == "~~", lhs != rhs, lhs %in% c("Employee_Proficiencies", "Statement_Service", "Operations")) |>
+  transmute(Factor_1 = lhs, Factor_2 = rhs, Correlation = round(est.std, 3), p = round(pvalue, 3)) |>
+  kable(caption = "Factor correlations, Alternative B")
+
+fm_A <- fitMeasures(fit_A, c("cfi", "rmsea"))
+fm_B <- fitMeasures(fit_B, c("cfi", "tli", "rmsea", "srmr"))
+lrt  <- lavTestLRT(fit_hyp, fit_A)
+```
+
+Alternative A fits significantly better than the hypothesized model (Δχ²(1) = `r round(lrt[2, "Chisq diff"], 2)`, p < .001), but CFI only rises to `r round(fm_A["cfi"], 3)` and RMSEA is still `r round(fm_A["rmsea"], 3)`. One correlated error does not fix a factor whose items mostly do not relate to each other.
+
+Alternative B fits best of the three (CFI = `r round(fm_B["cfi"], 3)`, TLI = `r round(fm_B["tli"], 3)`, RMSEA = `r round(fm_B["rmsea"], 3)`, SRMR = `r round(fm_B["srmr"], 3)`), and it does that with fewer items, not by adding error terms. Still, it does not reach the .95 or even the .90 CFI level, and four of the seven loadings on Statement_Service and Operations are still below .50. Only Q32, Q10r, and Q11r reach that minimum, and Q11r's loading rests on just 3 "no" answers. So splitting by content and format helps explain why the original factor failed, but it does not produce a strong replacement scale.
+
+::: {.callout-important}
+## These alternatives are exploratory
+I built both alternatives after seeing the hypothesized model's results. Even with content-based reasons, a model chosen this way can fit this sample for chance reasons. Alternative B would need to be tested on new data before treating it as the measurement model.
+:::
+
+# Interpretation and Conclusion
+
+Is the two-factor model defensible for a structural model? Not as specified. Half of it is.
+
+Strongest evidence for the model: Employee proficiencies is a sound construct. Its four loadings are all strong (`r min(ep_load$Std_loading)` to `r max(ep_load$Std_loading)`), alpha and CR are well above .70, AVE is above .50, and it stays separate from the other items. The two factors are also related in the expected positive direction.
+
+Most important concern: Operational effectiveness does not behave like one construct. Six of its eight loadings are very weak, alpha (`r rel_table$Cronbach_alpha[2]`), CR (`r rel_table$CR[2]`), and AVE (`r rel_table$AVE[2]`) are far below the guidelines, and it fails the Fornell-Larcker check (HTMT passes only because its items correlate weakly with everything). The overall model fit is poor (CFI = `r round(fm_hyp["cfi"], 3)`, RMSEA = `r round(fm_hyp["rmsea"], 3)`), and the misfit comes almost entirely from this factor. The items mix topics (statements, privacy, loans, fit with member needs) and response formats (frequency, rating, yes/no, agreement), several are nearly binary with little variation, and Q12rc does not relate to the rest at all.
+
+Qualifications: Employee proficiencies can be used as a latent factor (or a Q3 to Q6 composite) without qualification. Operational effectiveness needs a major one. A score built from these eight items would mostly reflect item-specific variance, so any result involving it, like the R4c comparison by residence or the R6 description, would be hard to interpret.
+
+What should happen before testing structural hypotheses:
+
+1. Do not carry the eight-item operational effectiveness factor into a structural model.
+2. Either analyze those items individually (as I recommended in my earlier reliability work) or treat the content-based subsets as exploratory measures that need confirmation in new data.
+3. If the credit union repeats the survey, write more items for each part of operations (statements, loan processing, privacy) using the same 5-point agreement format, so format and content are not confounded.
+4. Re-estimate with a categorical estimator if binary or two-value items stay in the model.
+
+Everything above is about measurement. CFA tells me how well the items represent the constructs. It does not tell me whether members' views of employees lead to their views of the operation, or test any of the Case 31 hypotheses.
+
+# References
+
+Byrne, B. M. (2016). *Structural equation modeling with AMOS: Basic concepts, applications, and programming* (3rd ed.). Routledge.
+
+Fornell, C., & Larcker, D. F. (1981). Evaluating structural equation models with unobservable variables and measurement error. *Journal of Marketing Research, 18*(1), 39–50.
+
+Hair, J. F., Black, W. C., Babin, B. J., & Anderson, R. E. (2019). *Multivariate data analysis* (8th ed.). Cengage.
+
+Henseler, J., Ringle, C. M., & Sarstedt, M. (2015). A new criterion for assessing discriminant validity in variance-based structural equation modeling. *Journal of the Academy of Marketing Science, 43*(1), 115–135.
+
+Hu, L., & Bentler, P. M. (1999). Cutoff criteria for fit indexes in covariance structure analysis: Conventional criteria versus new alternatives. *Structural Equation Modeling, 6*(1), 1–55.
+
+Jung, J. M. (n.d.). *case31* [GitHub repository]. https://github.com/jaejungca/case31
+
+Revelle, W. (2024). *psych: Procedures for psychological, psychometric, and personality research* [R package]. https://CRAN.R-project.org/package=psych
+
+Rosseel, Y. (2012). lavaan: An R package for structural equation modeling. *Journal of Statistical Software, 48*(2), 1–36. https://doi.org/10.18637/jss.v048.i02
+
+# Appendix: Reproducibility and Publication Links
+
+- GitHub repository: [github.com/Buenoalexa11/IBM6500](https://github.com/Buenoalexa11/IBM6500)
+- .qmd file on GitHub: [M13-Measurement-Model-Assessment-with-Case-31.qmd](https://github.com/Buenoalexa11/IBM6500/blob/main/M13-Measurement-Model-Assessment-with-Case-31.qmd)
+- Published report (GitHub Pages): [M13-Measurement-Model-Assessment-with-Case-31.html](https://buenoalexa11.github.io/IBM6500/M13-Measurement-Model-Assessment-with-Case-31.html)
+
+```{r}
+#| label: session-info
+
+sessionInfo()
+```
